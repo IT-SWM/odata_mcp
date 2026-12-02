@@ -32,10 +32,25 @@ type ODataMCPBridge struct {
 	mu          sync.RWMutex
 	running     bool
 	stopChan    chan struct{}
+
+	initMu      sync.Mutex // serialises EnsureInitialized; separate from mu
+	initialized bool
 }
 
-// NewODataMCPBridge creates a new bridge instance
+// NewODataMCPBridge creates a bridge and loads the OData metadata right away.
 func NewODataMCPBridge(cfg *config.Config) (*ODataMCPBridge, error) {
+	b := NewLazyODataMCPBridge(cfg)
+	if err := b.EnsureInitialized(); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// NewLazyODataMCPBridge creates a bridge without contacting the OData service.
+// EnsureInitialized loads metadata and tools later, so an HTTP transport can
+// listen first and report an unreachable service as an MCP error instead of
+// never answering.
+func NewLazyODataMCPBridge(cfg *config.Config) *ODataMCPBridge {
 	// Create OData client
 	odataClient := client.NewODataClient(cfg.ServiceURL, cfg.Verbose)
 	odataClient.SetTimeout(time.Duration(cfg.Timeout) * time.Second)
@@ -86,12 +101,23 @@ func NewODataMCPBridge(cfg *config.Config) (*ODataMCPBridge, error) {
 		stopChan:    make(chan struct{}),
 	}
 
-	// Initialize metadata and tools
-	if err := bridge.initialize(); err != nil {
-		return nil, fmt.Errorf("failed to initialize bridge: %w", err)
-	}
+	return bridge
+}
 
-	return bridge, nil
+// EnsureInitialized loads metadata and tools once. A failed attempt is not
+// remembered: the next call tries again, so a temporary SAP outage does not
+// need a container restart. Concurrent callers wait for the running attempt.
+func (b *ODataMCPBridge) EnsureInitialized() error {
+	b.initMu.Lock()
+	defer b.initMu.Unlock()
+	if b.initialized {
+		return nil
+	}
+	if err := b.initialize(); err != nil {
+		return fmt.Errorf("failed to initialize bridge: %w", err)
+	}
+	b.initialized = true
+	return nil
 }
 
 // initialize loads metadata and generates tools

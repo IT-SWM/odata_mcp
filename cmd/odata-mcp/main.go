@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -254,19 +255,36 @@ func runBridge(cmd *cobra.Command, args []string) error {
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
-	// Create and initialize bridge
-	odataBridge, err := bridge.NewODataMCPBridge(cfg)
-	if err != nil {
-		return fmt.Errorf("failed to create OData MCP bridge: %w", err)
+	transportType, _ := cmd.Flags().GetString("transport")
+
+	// HTTP transports listen first and load the metadata in the background.
+	// Otherwise a failing OData service (wrong password, unreachable host)
+	// keeps the port closed and a gateway such as Obot only reports a connect
+	// timeout; now every MCP request answers with the actual error.
+	lazy := !cfg.Trace && slices.Contains([]string{"streamable-http", "streamable", "http", "sse"}, transportType)
+
+	var odataBridge *bridge.ODataMCPBridge
+	var err error
+	if lazy {
+		odataBridge = bridge.NewLazyODataMCPBridge(cfg)
+		go func() {
+			if err := odataBridge.EnsureInitialized(); err != nil {
+				fmt.Fprintf(os.Stderr, "[ERROR] %v - retried on the next MCP request\n", err)
+				return
+			}
+			fmt.Fprintf(os.Stderr, "OData metadata loaded from %s\n", cfg.ServiceURL)
+		}()
+	} else {
+		odataBridge, err = bridge.NewODataMCPBridge(cfg)
+		if err != nil {
+			return fmt.Errorf("failed to create OData MCP bridge: %w", err)
+		}
 	}
 
 	// Handle trace mode
 	if cfg.Trace {
 		return printTraceInfo(odataBridge)
 	}
-
-	// Set up transport based on flag
-	transportType, _ := cmd.Flags().GetString("transport")
 
 	// Get the MCP server from the bridge
 	mcpServer := odataBridge.GetServer()
@@ -289,6 +307,9 @@ func runBridge(cmd *cobra.Command, args []string) error {
 
 	// Create handler function that delegates to the MCP server
 	handler := func(ctx context.Context, msg *transport.Message) (*transport.Message, error) {
+		if err := odataBridge.EnsureInitialized(); err != nil {
+			return nil, fmt.Errorf("OData service %s not available: %w", cfg.ServiceURL, err)
+		}
 		return mcpServer.HandleMessage(ctx, msg)
 	}
 
