@@ -730,6 +730,29 @@ The OData MCP bridge includes a flexible hint system to provide guidance for ser
 | `ODATA_PASSWORD` or `ODATA_PASS` | Password for basic auth (fallback when no `Authorization` header is forwarded) |
 | `ODATA_COOKIE_FILE` | Path to cookie file |
 | `ODATA_COOKIE_STRING` | Cookie string |
+| `ODATA_SERVICES` | Several services behind one universal tool (JSON array, see below). Replaces `ODATA_SERVICE_URL` |
+| `ODATA_BASE_URL` | Prefix for `ODATA_SERVICES` entries whose `url` starts with `/` |
+
+### Multiple Services in One Server
+
+One container can serve several OData services. The model gets a single
+`Query_OData` tool with a `service` parameter; the tool description lists every
+service with its description, so the model can pick the right one. Credentials
+(`ODATA_USERNAME`/`ODATA_PASSWORD` or forwarded headers) apply to all services.
+Each service loads its metadata on first use, so an unreachable service does not
+affect the others.
+
+```bash
+export ODATA_BASE_URL=https://sap-gateway:8443
+export ODATA_SERVICES='[
+  {"name":"fi","url":"/sap/opu/odata/sap/<FI_SERVICE>","description":"Finanzbuchhaltung: Belege, Einzelposten"},
+  {"name":"po","url":"/sap/opu/odata/sap/C_PURCHASEORDER_FS_SRV","description":"Bestellungen inkl. Positionen"}
+]'
+odata-mcp --transport streamable-http --read-only
+```
+
+Names must match `[A-Za-z0-9_-]+`. `--entities`, `--functions`, `--read-only`
+and the other filters apply to every service.
 
 ### Per-User Authentication
 

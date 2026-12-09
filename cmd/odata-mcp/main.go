@@ -22,12 +22,21 @@ import (
 	"github.com/zmcp/odata-mcp/internal/config"
 	"github.com/zmcp/odata-mcp/internal/constants"
 	"github.com/zmcp/odata-mcp/internal/debug"
+	"github.com/zmcp/odata-mcp/internal/mcp"
 	"github.com/zmcp/odata-mcp/internal/transport"
 	"github.com/zmcp/odata-mcp/internal/transport/http"
 	"github.com/zmcp/odata-mcp/internal/transport/stdio"
 )
 
 var cfg *config.Config
+
+// mcpBridge is what runBridge needs from a single- or multi-service bridge.
+type mcpBridge interface {
+	GetServer() *mcp.Server
+	EnsureInitialized() error
+	Run() error
+	Stop()
+}
 
 var rootCmd = &cobra.Command{
 	Use:     "odata-mcp [service-url]",
@@ -201,15 +210,28 @@ func runBridge(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// Multi-service mode: ODATA_SERVICES lists several services for one universal tool
+	var services []bridge.ServiceEntry
+	if raw := viper.GetString("SERVICES"); raw != "" {
+		var err error
+		services, err = bridge.ParseServices(raw, viper.GetString("BASE_URL"))
+		if err != nil {
+			return err
+		}
+		if cfg.Trace {
+			return fmt.Errorf("--trace is not supported together with ODATA_SERVICES")
+		}
+	}
+
 	// Determine service URL with priority: --service flag > positional arg > env vars
-	if cfg.ServiceURL == "" && len(args) > 0 {
+	if services == nil && cfg.ServiceURL == "" && len(args) > 0 {
 		cfg.ServiceURL = args[0]
 		if cfg.Verbose {
 			fmt.Fprintf(os.Stderr, "[VERBOSE] Using OData service URL from positional argument.\n")
 		}
 	}
 
-	if cfg.ServiceURL == "" {
+	if services == nil && cfg.ServiceURL == "" {
 		cfg.ServiceURL = viper.GetString("URL")
 		if cfg.ServiceURL == "" {
 			cfg.ServiceURL = viper.GetString("SERVICE_URL")
@@ -219,8 +241,8 @@ func runBridge(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	if cfg.ServiceURL == "" {
-		return fmt.Errorf("OData service URL not provided. Use --service flag, positional argument, or ODATA_URL environment variable")
+	if services == nil && cfg.ServiceURL == "" {
+		return fmt.Errorf("OData service URL not provided. Use --service flag, positional argument, ODATA_URL or ODATA_SERVICES environment variable")
 	}
 
 	// Validate and process authentication
@@ -263,9 +285,13 @@ func runBridge(cmd *cobra.Command, args []string) error {
 	// timeout; now every MCP request answers with the actual error.
 	lazy := !cfg.Trace && slices.Contains([]string{"streamable-http", "streamable", "http", "sse"}, transportType)
 
-	var odataBridge *bridge.ODataMCPBridge
+	var odataBridge mcpBridge
 	var err error
-	if lazy {
+	if services != nil {
+		odataBridge = bridge.NewMultiBridge(cfg, services)
+		fmt.Fprintf(os.Stderr, "Multi-service mode: %d OData services, metadata loads on first use
+", len(services))
+	} else if lazy {
 		odataBridge = bridge.NewLazyODataMCPBridge(cfg)
 		go func() {
 			if err := odataBridge.EnsureInitialized(); err != nil {
@@ -283,7 +309,7 @@ func runBridge(cmd *cobra.Command, args []string) error {
 
 	// Handle trace mode
 	if cfg.Trace {
-		return printTraceInfo(odataBridge)
+		return printTraceInfo(odataBridge.(*bridge.ODataMCPBridge))
 	}
 
 	// Get the MCP server from the bridge
