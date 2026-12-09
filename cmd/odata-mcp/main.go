@@ -289,8 +289,7 @@ func runBridge(cmd *cobra.Command, args []string) error {
 	var err error
 	if services != nil {
 		odataBridge = bridge.NewMultiBridge(cfg, services)
-		fmt.Fprintf(os.Stderr, "Multi-service mode: %d OData services, metadata loads on first use
-", len(services))
+		fmt.Fprintf(os.Stderr, "Multi-service mode: %d OData services, metadata loads on first use\n", len(services))
 	} else if lazy {
 		odataBridge = bridge.NewLazyODataMCPBridge(cfg)
 		go func() {
