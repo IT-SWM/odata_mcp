@@ -199,6 +199,9 @@ func shouldForwardHeader(headerName string) bool {
 		"content-type",   // Set by specific methods
 		"accept",         // Set by buildRequest
 		"user-agent",     // Set by buildRequest
+
+		// Go's transport only un-gzips a response when it set this header itself
+		"accept-encoding",
 	}
 
 	for _, blocked := range blockedHeaders {
